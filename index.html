@@ -8,8 +8,8 @@
   html, body { margin: 0; height: 100%; overflow: hidden; background: #87ceeb;
                touch-action: none; user-select: none; -webkit-user-select: none; font-family: sans-serif; }
   canvas { position: fixed; top: 0; left: 0; z-index: 0; }
-  #hud { position: fixed; top: 8px; left: 8px; z-index: 10; color: #fff; background: rgba(0,0,0,.45);
-         padding: 6px 10px; border-radius: 6px; font-size: 13px; pointer-events: none; }
+  #hud { position: fixed; top: 8px; left: 8px; z-index: 10; color: #fff; background: rgba(0,0,0,.55);
+         padding: 6px 10px; border-radius: 6px; font-size: 13px; pointer-events: none; max-width: 60%; }
   .btn { position: fixed; z-index: 10; width: 70px; height: 70px; border-radius: 50%;
          background: rgba(255,255,255,.3); border: 2px solid rgba(255,255,255,.7);
          color: #fff; font-size: 26px; display: flex; align-items: center; justify-content: center; }
@@ -40,6 +40,12 @@
 <script type="module">
 import * as THREE from 'three';
 
+// ---------- Error catcher ----------
+let lastErr = '';
+const oldConsoleError = console.error;
+console.error = (...a) => { lastErr = a.join(' ').slice(0, 350); oldConsoleError(...a); };
+addEventListener('error', e => { lastErr = String(e.message).slice(0, 350); });
+
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x87ceeb);
 scene.fog = new THREE.Fog(0x87ceeb, 100, 800);
@@ -47,6 +53,10 @@ const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.1, 12
 const renderer = new THREE.WebGLRenderer({ antialias: false });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 renderer.setSize(innerWidth, innerHeight);
+renderer.domElement.style.position = 'fixed';
+renderer.domElement.style.top = '0';
+renderer.domElement.style.left = '0';
+renderer.domElement.style.zIndex = '0';
 document.body.appendChild(renderer.domElement);
 
 scene.add(new THREE.HemisphereLight(0xffffff, 0x446644, 0.9));
@@ -104,6 +114,7 @@ for (let gx = -6; gx <= 6; gx++)
     cells.push([gx, gz]);
   }
 const inst = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), bMat, cells.length);
+inst.frustumCulled = false;
 const m4 = new THREE.Matrix4(), col = new THREE.Color();
 cells.forEach(([gx, gz], i) => {
   const dist = Math.hypot(gx, gz);
@@ -115,6 +126,8 @@ cells.forEach(([gx, gz], i) => {
   inst.setColorAt(i, col.setHSL(0.55 + Math.random() * 0.1, 0.1, 0.55 + Math.random() * 0.4));
   buildings.push({ x, z, hw: w / 2, hd: d / 2, h });
 });
+inst.instanceMatrix.needsUpdate = true;
+if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
 scene.add(inst);
 
 const asphalt = new THREE.Mesh(new THREE.PlaneGeometry(PITCH * 14, PITCH * 14), mat(0x333338));
@@ -249,6 +262,66 @@ document.getElementById('cam').addEventListener('pointerdown', e => { e.preventD
 heliBtn.addEventListener('pointerdown', e => { e.preventDefault(); modelType = (modelType + 1) % 3; buildModel(modelType); });
 buildModel(0);
 
+// ---------- Sound ----------
+let ac = null, rotorGain, lfo, rotorFilter, noiseBuf;
+function startAudio() {
+  try {
+    if (ac) { ac.resume(); return; }
+    ac = new (window.AudioContext || window.webkitAudioContext)();
+    noiseBuf = ac.createBuffer(1, ac.sampleRate, ac.sampleRate);
+    const d = noiseBuf.getChannelData(0);
+    for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+
+    const src = ac.createBufferSource();
+    src.buffer = noiseBuf; src.loop = true;
+    rotorFilter = ac.createBiquadFilter();
+    rotorFilter.type = 'lowpass'; rotorFilter.frequency.value = 400;
+    const chop = ac.createGain(); chop.gain.value = 0.5;
+    lfo = ac.createOscillator(); lfo.frequency.value = 6;
+    const lfoDepth = ac.createGain(); lfoDepth.gain.value = 0.5;
+    lfo.connect(lfoDepth); lfoDepth.connect(chop.gain);
+    rotorGain = ac.createGain(); rotorGain.gain.value = 0;
+    src.connect(rotorFilter); rotorFilter.connect(chop); chop.connect(rotorGain);
+    rotorGain.connect(ac.destination);
+    src.start(); lfo.start();
+  } catch (e) { ac = null; }
+}
+document.addEventListener('pointerup', startAudio);
+document.addEventListener('keydown', startAudio);
+
+function tone(type, f1, f2, dur, vol) {
+  if (!ac) return;
+  const o = ac.createOscillator(), g = ac.createGain();
+  o.type = type;
+  o.frequency.setValueAtTime(f1, ac.currentTime);
+  o.frequency.exponentialRampToValueAtTime(f2, ac.currentTime + dur);
+  g.gain.setValueAtTime(vol, ac.currentTime);
+  g.gain.exponentialRampToValueAtTime(0.001, ac.currentTime + dur);
+  o.connect(g); g.connect(ac.destination);
+  o.start(); o.stop(ac.currentTime + dur);
+}
+function burst(dur, vol, freq) {
+  if (!ac) return;
+  const s = ac.createBufferSource(); s.buffer = noiseBuf;
+  const f = ac.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = freq;
+  const g = ac.createGain();
+  g.gain.setValueAtTime(vol, ac.currentTime);
+  g.gain.exponentialRampToValueAtTime(0.001, ac.currentTime + dur);
+  s.connect(f); f.connect(g); g.connect(ac.destination);
+  s.start(); s.stop(ac.currentTime + dur);
+}
+const sfx = {
+  gun:     () => { tone('square', 260, 70, 0.06, 0.12); burst(0.05, 0.15, 3000); },
+  missile: () => { burst(0.7, 0.3, 1500); tone('sawtooth', 300, 90, 0.6, 0.12); },
+  boom:    () => { burst(0.9, 0.6, 500); tone('sine', 90, 30, 0.7, 0.4); }
+};
+function updateSound() {
+  if (!ac || !rotorGain) return;
+  rotorGain.gain.value = rotorSpeed * 0.7;
+  lfo.frequency.value = 5 + rotorSpeed * 12;
+  rotorFilter.frequency.value = 300 + rotorSpeed * 500 + collective * 300;
+}
+
 // ---------- Weapons ----------
 const bullets = [], missiles = [], blasts = [], targets = [];
 let gunCd = 0, missileCd = 0, score = 0, missileHeld = false;
@@ -280,6 +353,7 @@ for (let i = 0; i < 14; i++) {
 }
 
 function explode(p, size, radius, dmg) {
+  sfx.boom();
   const m = new THREE.Mesh(new THREE.SphereGeometry(1, 10, 8),
     new THREE.MeshBasicMaterial({ color: 0xff8822, transparent: true, opacity: 1 }));
   m.position.copy(p);
@@ -310,6 +384,7 @@ function updateWeapons(dt) {
   if (keys.Gun && gunCd <= 0) {
     gunCd = 0.07;
     if (navigator.vibrate) navigator.vibrate(25);
+    sfx.gun();
     const b = new THREE.Mesh(bulletGeo, bulletMat);
     b.position.copy(pos).addScaledVector(fwd, 3).add(new THREE.Vector3(0, -0.3, 0));
     b.userData.v = fwd.clone().multiplyScalar(180).add(vel);
@@ -321,6 +396,7 @@ function updateWeapons(dt) {
   if (keys.Missile && !missileHeld && missileCd <= 0) {
     missileCd = 1;
     if (navigator.vibrate) navigator.vibrate(120);
+    sfx.missile();
     const m = new THREE.Mesh(missileGeo, missileMat);
     m.position.copy(pos).addScaledVector(fwd, 3).add(new THREE.Vector3(0, -0.6, 0));
     m.userData.dir = fwd.clone();
@@ -413,41 +489,4 @@ function update(dt) {
   if (pos.y < floor) {
     pos.y = floor;
     if (vel.y < -6) vel.set(0, 0, 0);
-    vel.y = Math.max(vel.y, 0);
-    vel.x *= 0.9; vel.z *= 0.9;
-  }
-  heli.position.copy(pos);
-  heli.visible = camMode !== 1;
-
-  let offset, look = pos.clone().add(new THREE.Vector3(0, 1, 0));
-  if (camMode === 0)      offset = new THREE.Vector3(-14, 5, 0);
-  else if (camMode === 1) { offset = new THREE.Vector3(1.2, 0.4, 0); look = pos.clone().add(new THREE.Vector3(20, 0, 0).applyAxisAngle(Y, yaw)); }
-  else if (camMode === 2) offset = new THREE.Vector3(0, 3, 16);
-  else                    offset = new THREE.Vector3(-0.1, 40, 0);
-  const wanted = pos.clone().add(offset.applyAxisAngle(Y, yaw));
-  if (camMode === 1) camera.position.copy(wanted);
-  else camera.position.lerp(wanted, dt * 4);
-  camera.lookAt(look);
-
-  updateWeapons(dt);
-
-  hud.innerHTML = `${MODEL_NAMES[modelType]} &nbsp; Alt ${pos.y.toFixed(0)} m &nbsp; ${(vel.length() * 3.6).toFixed(0)} km/h &nbsp; Power ${(collective * 100).toFixed(0)}% &nbsp; Kills ${score}/14`;
-}
-
-camera.position.set(-14, 5, 0);
-
-function loop() {
-  requestAnimationFrame(loop);
-  update(Math.min(clock.getDelta(), 0.05));
-  renderer.render(scene, camera);
-}
-loop();
-
-addEventListener('resize', () => {
-  camera.aspect = innerWidth / innerHeight;
-  camera.updateProjectionMatrix();
-  renderer.setSize(innerWidth, innerHeight);
-});
-</script>
-</body>
-</html>
+    vel
