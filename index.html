@@ -1,337 +1,459 @@
-&lt;!DOCTYPE html&gt;
-&lt;html lang="hi"&gt;
-&lt;head&gt;
-  &lt;meta charset="UTF-8" /&gt;
-  &lt;meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" /&gt;
-  &lt;title&gt;हेलीकॉप्टर गेम (Helicopter Game)&lt;/title&gt;
-  &lt;style&gt;
-    * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
-    body {
-      background: #0f172a;
-      color: #f8fafc;
-      font-family: system-ui, -apple-system, sans-serif;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      min-height: 100vh;
-      overflow: hidden;
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Helicopter Simulation</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #87ceeb;
+               touch-action: none; user-select: none; -webkit-user-select: none; font-family: sans-serif; }
+  #hud { position: fixed; top: 8px; left: 8px; color: #fff; background: rgba(0,0,0,.45);
+         padding: 6px 10px; border-radius: 6px; font-size: 13px; pointer-events: none; }
+  .btn { position: fixed; width: 70px; height: 70px; border-radius: 50%;
+         background: rgba(255,255,255,.3); border: 2px solid rgba(255,255,255,.7);
+         color: #fff; font-size: 26px; display: flex; align-items: center; justify-content: center; }
+  .btn.on { background: rgba(255,255,255,.65); color: #000; }
+</style>
+<script type="importmap">
+{ "imports": { "three": "https://unpkg.com/three@0.160.0/build/three.module.js" } }
+</script>
+</head>
+<body>
+<div id="hud"></div>
+
+<!-- Top right: camera and helicopter type -->
+<div class="btn" id="cam" style="right:20px; top:20px; width:60px; height:60px; font-size:14px;">CAM</div>
+<div class="btn" id="heliBtn" style="right:90px; top:20px; width:60px; height:60px; font-size:12px;">HELI</div>
+
+<!-- Left thumb: power and turn -->
+<div class="btn" data-key="Space" style="left:20px;  bottom:110px;">▲</div>
+<div class="btn" data-key="Shift" style="left:20px;  bottom:20px;">▼</div>
+<div class="btn" data-key="KeyA"  style="left:105px; bottom:65px;">⟲</div>
+<div class="btn" data-key="KeyD"  style="left:190px; bottom:65px;">⟳</div>
+
+<!-- Right thumb: tilt and weapons -->
+<div class="btn" data-key="KeyW"  style="right:105px; bottom:110px;">⇧</div>
+<div class="btn" data-key="KeyS"  style="right:105px; bottom:20px;">⇩</div>
+<div class="btn" data-key="KeyQ"  style="right:190px; bottom:65px;">⇦</div>
+<div class="btn" data-key="KeyE"  style="right:20px;  bottom:65px;">⇨</div>
+<div class="btn" data-key="Gun"     style="right:20px; bottom:150px; font-size:14px;">GUN</div>
+<div class="btn" data-key="Missile" style="right:20px; bottom:230px; font-size:12px;">MSL</div>
+
+<script type="module">
+import * as THREE from 'three';
+
+// ---------- Basics ----------
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x87ceeb);
+scene.fog = new THREE.Fog(0x87ceeb, 100, 800);
+const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.1, 1200);
+const renderer = new THREE.WebGLRenderer({ antialias: false });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+document.body.appendChild(renderer.domElement);
+renderer.domElement.style.cssText = 'position:fixed;top:0;left:0;z-index:-1';
+
+scene.add(new THREE.HemisphereLight(0xffffff, 0x446644, 0.9));
+const sun = new THREE.DirectionalLight(0xffffff, 0.8);
+sun.position.set(50, 100, 30);
+scene.add(sun);
+
+const mat = c => new THREE.MeshLambertMaterial({ color: c });
+const glass = (c, o) => new THREE.MeshLambertMaterial({ color: c, transparent: true, opacity: o });
+const X = new THREE.Vector3(1, 0, 0);
+const Y = new THREE.Vector3(0, 1, 0);
+
+// ---------- Land ----------
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(3000, 3000), mat(0x4a8f4a));
+ground.rotation.x = -Math.PI / 2;
+scene.add(ground);
+scene.add(new THREE.GridHelper(3000, 150, 0x3a7a3a, 0x3a7a3a));
+
+const pad = new THREE.Mesh(new THREE.CylinderGeometry(6, 6, 0.2, 24), mat(0x888888));
+pad.position.y = 0.1;
+scene.add(pad);
+
+const trunkGeo = new THREE.CylinderGeometry(0.4, 0.6, 3);
+const topGeo = new THREE.ConeGeometry(2.5, 6, 6);
+const trunkMat = mat(0x6b4423), topMat = mat(0x1f6b2f);
+for (let i = 0; i < 120; i++) {
+  const t = new THREE.Group();
+  const tr = new THREE.Mesh(trunkGeo, trunkMat); tr.position.y = 1.5;
+  const tp = new THREE.Mesh(topGeo, topMat);     tp.position.y = 6;
+  t.add(tr, tp);
+  const a = Math.random() * Math.PI * 2, r = 20 + Math.random() * 350;
+  t.position.set(Math.cos(a) * r, 0, Math.sin(a) * r);
+  scene.add(t);
+}
+
+// ---------- Fantasy city ----------
+const buildings = [];
+const CITY_X = 300, CITY_Z = 0, PITCH = 40;
+
+const cv = document.createElement('canvas'); cv.width = 64; cv.height = 128;
+const cx = cv.getContext('2d');
+cx.fillStyle = '#555c66'; cx.fillRect(0, 0, 64, 128);
+for (let y = 6; y < 124; y += 12)
+  for (let x = 6; x < 60; x += 12) {
+    cx.fillStyle = Math.random() < 0.35 ? '#ffe9a0' : '#27303a';
+    cx.fillRect(x, y, 7, 7);
+  }
+const bMat = new THREE.MeshLambertMaterial({ map: new THREE.CanvasTexture(cv) });
+
+const cells = [];
+for (let gx = -6; gx <= 6; gx++)
+  for (let gz = -6; gz <= 6; gz++) {
+    if (gz === 0 && gx % 3 === 0) continue;   // plazas
+    if (gx === 3 && gz === 2) continue;       // park
+    cells.push([gx, gz]);
+  }
+const inst = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), bMat, cells.length);
+const m4 = new THREE.Matrix4(), col = new THREE.Color();
+cells.forEach(([gx, gz], i) => {
+  const dist = Math.hypot(gx, gz);
+  const h = 15 + Math.random() * 30 + Math.max(0, 7 - dist) * (10 + Math.random() * 18);
+  const w = 20 + Math.random() * 10, d = 20 + Math.random() * 10;
+  const x = CITY_X + gx * PITCH, z = CITY_Z + gz * PITCH;
+  m4.compose(new THREE.Vector3(x, h / 2, z), new THREE.Quaternion(), new THREE.Vector3(w, h, d));
+  inst.setMatrixAt(i, m4);
+  inst.setColorAt(i, col.setHSL(0.55 + Math.random() * 0.1, 0.1, 0.55 + Math.random() * 0.4));
+  buildings.push({ x, z, hw: w / 2, hd: d / 2, h });
+});
+scene.add(inst);
+
+const asphalt = new THREE.Mesh(new THREE.PlaneGeometry(PITCH * 14, PITCH * 14), mat(0x333338));
+asphalt.rotation.x = -Math.PI / 2; asphalt.position.set(CITY_X, 0.05, CITY_Z);
+scene.add(asphalt);
+const park = new THREE.Mesh(new THREE.PlaneGeometry(30, 30), mat(0x3fa34d));
+park.rotation.x = -Math.PI / 2; park.position.set(CITY_X + 3 * PITCH, 0.1, CITY_Z + 2 * PITCH);
+scene.add(park);
+const lake = new THREE.Mesh(new THREE.CircleGeometry(90, 32), mat(0x2a6fb5));
+lake.rotation.x = -Math.PI / 2; lake.position.set(-200, 0.08, 150);
+scene.add(lake);
+
+for (let i = 0; i < 25; i++) {
+  const r = 20 + Math.random() * 60, h = 20 + Math.random() * 90;
+  const hill = new THREE.Mesh(new THREE.ConeGeometry(r, h, 7), mat(i % 3 ? 0x5b7f4a : 0x7a7a7a));
+  const a = Math.random() * Math.PI * 2, dist = 450 + Math.random() * 250;
+  hill.position.set(Math.cos(a) * dist, h / 2 - 1, Math.sin(a) * dist);
+  scene.add(hill);
+}
+
+// Height of the flat surface under a point: roof or ground
+function groundAt(x, z, margin = 0) {
+  let s = 0;
+  for (const b of buildings)
+    if (Math.abs(x - b.x) < b.hw + margin && Math.abs(z - b.z) < b.hd + margin)
+      s = Math.max(s, b.h);
+  return s;
+}
+
+// ---------- Helicopter ----------
+const heli = new THREE.Group();
+scene.add(heli);
+
+const pilot = new THREE.Group();
+const skin = mat(0xf1c27d), shirt = mat(0x2255aa);
+const head = new THREE.Mesh(new THREE.SphereGeometry(0.28, 12, 10), skin);
+head.position.set(0.3, 0.7, 0);
+const helmet = new THREE.Mesh(new THREE.SphereGeometry(0.3, 12, 10, 0, Math.PI * 2, 0, Math.PI / 2), mat(0xffffff));
+helmet.position.copy(head.position);
+const torso = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.7, 0.6), shirt);
+torso.position.set(0.1, 0.2, 0);
+const seatMesh = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.2, 0.8), mat(0x222222));
+seatMesh.position.set(0, -0.2, 0);
+const arm1 = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.15, 0.15), shirt);
+arm1.position.set(0.5, 0.25, 0.3); arm1.rotation.z = -0.3;
+const arm2 = arm1.clone(); arm2.position.z = -0.3;
+pilot.add(head, helmet, torso, seatMesh, arm1, arm2);
+heli.add(pilot);
+
+let rotors = [], tailRot = new THREE.Object3D(), modelType = 0;
+const MODEL_NAMES = ['Scout', 'Attack', 'Heavy'];
+const MODEL_LIFT = [16, 19, 14];
+let MAX_LIFT = MODEL_LIFT[0];
+const GRAVITY = 9.8;
+
+function add(geo, m, x, y, z) {
+  const o = new THREE.Mesh(geo, m);
+  o.position.set(x, y, z);
+  heli.add(o);
+  return o;
+}
+function addRotor(x, y, len, blades) {
+  const g = new THREE.Group();
+  g.position.set(x, y, 0);
+  for (let i = 0; i < blades; i++) {
+    const b = new THREE.Mesh(new THREE.BoxGeometry(len, 0.05, 0.3), mat(0x222222));
+    b.rotation.y = i * Math.PI / blades;
+    g.add(b);
+  }
+  heli.add(g);
+  rotors.push(g);
+}
+
+function buildModel(type) {
+  for (const c of [...heli.children]) if (c !== pilot) heli.remove(c);
+  rotors = [];
+  tailRot = new THREE.Object3D();
+  const dark = mat(0x222222);
+
+  if (type === 0) {                       // Scout
+    const b = add(new THREE.SphereGeometry(1.2, 12, 10), glass(0xcc2222, 0.4), 0, 0, 0);
+    b.scale.set(1.3, 1, 1);
+    add(new THREE.BoxGeometry(4, 0.3, 0.3), mat(0xaa1111), -3, 0.3, 0);
+    add(new THREE.CylinderGeometry(0.1, 0.1, 0.6), dark, 0, 1.2, 0);
+    addRotor(0, 1.5, 7, 2);
+    tailRot = add(new THREE.BoxGeometry(0.1, 1.2, 0.1), dark, -5, 0.3, 0.2);
+  } else if (type === 1) {                // Attack
+    const green = mat(0x2a3f2a);
+    add(new THREE.BoxGeometry(3.6, 0.9, 1), glass(0x2f4f2f, 0.45), 0, 0, 0);
+    add(new THREE.BoxGeometry(4.5, 0.25, 0.25), green, -3.8, 0.2, 0);
+    add(new THREE.BoxGeometry(0.6, 0.9, 0.1), green, -5.8, 0.7, 0);
+    add(new THREE.BoxGeometry(0.8, 0.1, 4.5), green, 0, -0.1, 0);
+    const pod = new THREE.CylinderGeometry(0.2, 0.2, 1.2, 8);
+    pod.rotateZ(Math.PI / 2);
+    add(pod, dark, 0.2, -0.3, 1.8);
+    add(pod, dark, 0.2, -0.3, -1.8);
+    add(new THREE.BoxGeometry(1.5, 0.15, 0.15), dark, 2, -0.5, 0);
+    add(new THREE.CylinderGeometry(0.1, 0.1, 0.6), dark, 0, 0.8, 0);
+    addRotor(0, 1.1, 7.5, 4);
+    tailRot = add(new THREE.BoxGeometry(0.1, 1, 0.1), dark, -6, 0.7, 0.2);
+  } else {                                // Heavy
+    add(new THREE.BoxGeometry(7, 1.6, 1.8), glass(0xe86a1a, 0.5), 0, 0, 0);
+    add(new THREE.BoxGeometry(7.02, 0.3, 1.82), mat(0xffffff), 0, 0, 0);
+    add(new THREE.CylinderGeometry(0.15, 0.15, 0.8), dark, 2.8, 1.2, 0);
+    add(new THREE.CylinderGeometry(0.15, 0.15, 1.2), dark, -2.8, 1.4, 0);
+    addRotor(2.8, 1.6, 6, 3);
+    addRotor(-2.8, 2.0, 6, 3);
+  }
+  MAX_LIFT = MODEL_LIFT[type];
+  heliBtn.textContent = MODEL_NAMES[type];
+}
+
+// ---------- Input ----------
+const keys = {};
+const keyMap = { ShiftLeft: 'Shift', ShiftRight: 'Shift', KeyF: 'Gun', KeyM: 'Missile' };
+addEventListener('keydown', e => keys[keyMap[e.code] || e.code] = true);
+addEventListener('keyup',   e => keys[keyMap[e.code] || e.code] = false);
+
+document.querySelectorAll('.btn[data-key]').forEach(btn => {
+  const k = btn.dataset.key;
+  const down = e => { e.preventDefault(); keys[k] = true; btn.classList.add('on'); };
+  const up   = e => { e.preventDefault(); keys[k] = false; btn.classList.remove('on'); };
+  btn.addEventListener('pointerdown', down);
+  btn.addEventListener('pointerup', up);
+  btn.addEventListener('pointercancel', up);
+  btn.addEventListener('pointerleave', up);
+});
+document.addEventListener('contextmenu', e => e.preventDefault());
+
+let camMode = 0;   // 0 chase, 1 cockpit, 2 side, 3 top
+document.getElementById('cam').addEventListener('pointerdown', e => { e.preventDefault(); camMode = (camMode + 1) % 4; });
+const heliBtn = document.getElementById('heliBtn');
+heliBtn.addEventListener('pointerdown', e => { e.preventDefault(); modelType = (modelType + 1) % 3; buildModel(modelType); });
+buildModel(0);
+
+// ---------- Weapons ----------
+const bullets = [], missiles = [], blasts = [], targets = [];
+let gunCd = 0, missileCd = 0, score = 0, missileHeld = false;
+
+const bulletGeo = new THREE.SphereGeometry(0.15, 6, 6);
+const bulletMat = new THREE.MeshBasicMaterial({ color: 0xffee55 });
+const missileGeo = new THREE.CylinderGeometry(0.15, 0.15, 1.4, 8);
+missileGeo.rotateZ(Math.PI / 2);
+const missileMat = new THREE.MeshLambertMaterial({ color: 0xdddddd });
+
+for (let i = 0; i < 14; i++) {
+  let x, z;
+  do {
+    const a = Math.random() * Math.PI * 2, r = 40 + Math.random() * 380;
+    x = Math.cos(a) * r; z = Math.sin(a) * r;
+  } while (groundAt(x, z, 5) > 0 || Math.hypot(x - CITY_X, z - CITY_Z) < 250);
+  const tank = new THREE.Group();
+  const hull = new THREE.Mesh(new THREE.BoxGeometry(5, 1.4, 3), mat(0x8a1a1a));
+  const turret = new THREE.Mesh(new THREE.BoxGeometry(2, 0.8, 1.8), mat(0x6a1010));
+  turret.position.y = 1.1;
+  const barrel = new THREE.Mesh(new THREE.BoxGeometry(2.5, 0.25, 0.25), mat(0x333333));
+  barrel.position.set(2, 1.2, 0);
+  tank.add(hull, turret, barrel);
+  tank.position.set(x, 0.8, z);
+  tank.rotation.y = Math.random() * 6.28;
+  tank.userData.hp = 6;
+  scene.add(tank);
+  targets.push(tank);
+}
+
+function explode(p, size, radius, dmg) {
+  const m = new THREE.Mesh(new THREE.SphereGeometry(1, 10, 8),
+    new THREE.MeshBasicMaterial({ color: 0xff8822, transparent: true, opacity: 1 }));
+  m.position.copy(p);
+  scene.add(m);
+  blasts.push({ m, t: 0, size });
+  if (dmg > 0)
+    for (const t of targets.slice())
+      if (t.position.distanceTo(p) < radius) hitTarget(t, dmg);
+}
+
+function hitTarget(t, dmg) {
+  t.userData.hp -= dmg;
+  if (t.userData.hp <= 0) {
+    explode(t.position.clone().setY(1), 5, 0, 0);
+    scene.remove(t);
+    targets.splice(targets.indexOf(t), 1);
+    score++;
+  }
+}
+
+const pos = new THREE.Vector3(0, 0.5, 0);
+const vel = new THREE.Vector3();
+
+function updateWeapons(dt) {
+  const fwd = X.clone().applyQuaternion(heli.quaternion);
+  gunCd -= dt; missileCd -= dt;
+
+  if (keys.Gun && gunCd <= 0) {
+    gunCd = 0.07;
+    if (navigator.vibrate) navigator.vibrate(25);
+    const b = new THREE.Mesh(bulletGeo, bulletMat);
+    b.position.copy(pos).addScaledVector(fwd, 3).add(new THREE.Vector3(0, -0.3, 0));
+    b.userData.v = fwd.clone().multiplyScalar(180).add(vel);
+    b.userData.life = 2;
+    scene.add(b);
+    bullets.push(b);
+  }
+
+  if (keys.Missile && !missileHeld && missileCd <= 0) {
+    missileCd = 1;
+    if (navigator.vibrate) navigator.vibrate(120);
+    const m = new THREE.Mesh(missileGeo, missileMat);
+    m.position.copy(pos).addScaledVector(fwd, 3).add(new THREE.Vector3(0, -0.6, 0));
+    m.userData.dir = fwd.clone();
+    m.userData.speed = 70 + Math.max(0, vel.dot(fwd));
+    m.userData.life = 6;
+    scene.add(m);
+    missiles.push(m);
+  }
+  missileHeld = !!keys.Missile;
+
+  for (let i = bullets.length - 1; i >= 0; i--) {
+    const b = bullets[i];
+    b.position.addScaledVector(b.userData.v, dt);
+    b.userData.life -= dt;
+    let dead = b.userData.life <= 0 || b.position.y < groundAt(b.position.x, b.position.z);
+    for (const t of targets)
+      if (b.position.distanceTo(t.position) < 3) { hitTarget(t, 1); dead = true; break; }
+    if (dead) { scene.remove(b); bullets.splice(i, 1); }
+  }
+
+  for (let i = missiles.length - 1; i >= 0; i--) {
+    const m = missiles[i], d = m.userData.dir;
+    let best = null, bestD = 300;
+    for (const t of targets) {
+      const to = t.position.clone().sub(m.position), dist = to.length();
+      if (dist < bestD && to.normalize().dot(d) > 0.6) { best = to; bestD = dist; }
     }
-    .game-wrapper {
-      position: relative;
-      width: 100%;
-      max-width: 800px;
-      aspect-ratio: 16 / 9;
-      background: linear-gradient(180deg, #1e293b 0%, #0f172a 100%);
-      border: 3px solid #38bdf8;
-      border-radius: 12px;
-      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.6);
-      overflow: hidden;
+    if (best) d.lerp(best, dt * 2.5).normalize();
+    m.position.addScaledVector(d, m.userData.speed * dt);
+    m.quaternion.setFromUnitVectors(X, d);
+    m.userData.life -= dt;
+    if (m.position.y < groundAt(m.position.x, m.position.z) || m.userData.life <= 0 ||
+        targets.some(t => t.position.distanceTo(m.position) < 3)) {
+      explode(m.position, 6, 12, 6);
+      scene.remove(m);
+      missiles.splice(i, 1);
     }
-    canvas {
-      display: block;
-      width: 100%;
-      height: 100%;
+  }
+
+  for (let i = blasts.length - 1; i >= 0; i--) {
+    const e = blasts[i];
+    e.t += dt;
+    e.m.scale.setScalar(1 + e.t * e.size * 4);
+    e.m.material.opacity = Math.max(0, 1 - e.t / 0.6);
+    if (e.t > 0.6) { scene.remove(e.m); blasts.splice(i, 1); }
+  }
+}
+
+// ---------- Flight ----------
+let yaw = 0, pitch = 0, roll = 0, yawRate = 0, collective = 0, rotorSpeed = 0;
+const clock = new THREE.Clock();
+const hud = document.getElementById('hud');
+
+function update(dt) {
+  if (keys.Space) collective += dt * 0.6;
+  if (keys.Shift) collective -= dt * 0.6;
+  collective = Math.min(1, Math.max(0, collective));
+
+  rotorSpeed += ((collective > 0.05 ? 1 : 0) - rotorSpeed) * dt * 0.8;
+  rotors.forEach(r => r.rotation.y += rotorSpeed * 30 * dt);
+  tailRot.rotation.x += rotorSpeed * 40 * dt;
+
+  const tp = (keys.KeyW ? 0.4 : 0) + (keys.KeyS ? -0.4 : 0);
+  const tr = (keys.KeyE ? -0.4 : 0) + (keys.KeyQ ? 0.4 : 0);
+  pitch += (tp - pitch) * dt * 3;
+  roll  += (tr - roll)  * dt * 3;
+  const ty = (keys.KeyA ? 1 : 0) + (keys.KeyD ? -1 : 0);
+  yawRate += (ty - yawRate) * dt * 4;
+  yaw += yawRate * dt;
+
+  const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(roll, yaw, -pitch, 'YXZ'));
+  heli.quaternion.copy(q);
+  const up = Y.clone().applyQuaternion(q);
+  const thrust = collective * MAX_LIFT * rotorSpeed;
+
+  const acc = up.multiplyScalar(thrust).add(new THREE.Vector3(0, -GRAVITY, 0));
+  acc.addScaledVector(vel, -0.4);
+  vel.addScaledVector(acc, dt);
+  pos.addScaledVector(vel, dt);
+
+  // Hit a wall: only when below the roofline
+  for (const b of buildings) {
+    if (pos.y < b.h - 0.3 && Math.abs(pos.x - b.x) < b.hw + 2 && Math.abs(pos.z - b.z) < b.hd + 2) {
+      pos.addScaledVector(vel, -dt);
+      vel.x *= -0.3; vel.z *= -0.3;
+      break;
     }
-    .hud {
-      position: absolute;
-      top: 14px;
-      left: 18px;
-      right: 18px;
-      display: flex;
-      justify-content: space-between;
-      font-size: 18px;
-      font-weight: 700;
-      text-shadow: 0 2px 4px rgba(0, 0, 0, 0.8);
-      pointer-events: none;
-    }
-    .overlay {
-      position: absolute;
-      inset: 0;
-      background: rgba(15, 23, 42, 0.8);
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      text-align: center;
-      padding: 20px;
-      gap: 14px;
-    }
-    .overlay.hidden { display: none; }
-    h1 { font-size: clamp(24px, 4vw, 36px); color: #38bdf8; }
-    p { font-size: clamp(14px, 2.2vw, 18px); color: #cbd5e1; max-width: 480px; }
-    button {
-      background: #38bdf8;
-      color: #0f172a;
-      border: none;
-      padding: 12px 28px;
-      font-size: 18px;
-      font-weight: 700;
-      border-radius: 999px;
-      cursor: pointer;
-      transition: transform 0.15s, background 0.15s;
-    }
-    button:hover { background: #7dd3fc; transform: scale(1.05); }
-    button:active { transform: scale(0.97); }
-  &lt;/style&gt;
-&lt;/head&gt;
-&lt;body&gt;
-  &lt;div class="game-wrapper"&gt;
-    &lt;canvas id="gameCanvas" width="800" height="450"&gt;&lt;/canvas&gt;
-    &lt;div class="hud"&gt;
-      &lt;div&gt;स्कोर: &lt;span id="scoreEl"&gt;0&lt;/span&gt;&lt;/div&gt;
-      &lt;div&gt;बेस्ट स्कोर: &lt;span id="bestEl"&gt;0&lt;/span&gt;&lt;/div&gt;
-    &lt;/div&gt;
-    &lt;div class="overlay" id="overlay"&gt;
-      &lt;h1 id="overlayTitle"&gt;हेलीकॉप्टर गेम&lt;/h1&gt;
-      &lt;p id="overlayMsg"&gt;ऊपर उड़ने के लिए स्क्रीन दबाए रखें, माउस क्लिक करें या Space बटन दबाएँ। बाधाओं से बचें!&lt;/p&gt;
-      &lt;button id="startBtn"&gt;खेल शुरू करें&lt;/button&gt;
-    &lt;/div&gt;
-  &lt;/div&gt;
+  }
 
-  &lt;script&gt;
-    const canvas = document.getElementById("gameCanvas");
-    const ctx = canvas.getContext("2d");
-    const scoreEl = document.getElementById("scoreEl");
-    const bestEl = document.getElementById("bestEl");
-    const overlay = document.getElementById("overlay");
-    const overlayTitle = document.getElementById("overlayTitle");
-    const overlayMsg = document.getElementById("overlayMsg");
-    const startBtn = document.getElementById("startBtn");
+  // Land on any flat surface
+  const floor = groundAt(pos.x, pos.z, 1.5) + 0.5;
+  if (pos.y < floor) {
+    pos.y = floor;
+    if (vel.y < -6) vel.set(0, 0, 0);
+    vel.y = Math.max(vel.y, 0);
+    vel.x *= 0.9; vel.z *= 0.9;
+  }
+  heli.position.copy(pos);
+  heli.visible = camMode !== 1;
 
-    let bestScore = Number(localStorage.getItem("heliBestScore") || 0);
-    bestEl.textContent = bestScore;
+  // Cameras
+  let offset, look = pos.clone().add(new THREE.Vector3(0, 1, 0));
+  if (camMode === 0)      offset = new THREE.Vector3(-14, 5, 0);
+  else if (camMode === 1) { offset = new THREE.Vector3(1.2, 0.4, 0); look = pos.clone().add(new THREE.Vector3(20, 0, 0).applyAxisAngle(Y, yaw)); }
+  else if (camMode === 2) offset = new THREE.Vector3(0, 3, 16);
+  else                    offset = new THREE.Vector3(-0.1, 40, 0);
+  const wanted = pos.clone().add(offset.applyAxisAngle(Y, yaw));
+  if (camMode === 1) camera.position.copy(wanted);
+  else camera.position.lerp(wanted, dt * 4);
+  camera.lookAt(look);
 
-    let running = false;
-    let pressing = false;
-    let score = 0;
-    let speed = 4;
-    let frame = 0;
-    let rotorAngle = 0;
+  updateWeapons(dt);
 
-    const heli = {
-      x: 130,
-      y: 200,
-      w: 54,
-      h: 24,
-      vy: 0,
-      gravity: 0.38,
-      lift: -0.78
-    };
+  hud.innerHTML = `${MODEL_NAMES[modelType]} &nbsp; Alt ${pos.y.toFixed(0)} m &nbsp; ${(vel.length() * 3.6).toFixed(0)} km/h &nbsp; Power ${(collective * 100).toFixed(0)}% &nbsp; Kills ${score}/14`;
+}
 
-    let obstacles = [];
-    let particles = [];
+function loop() {
+  requestAnimationFrame(loop);
+  update(Math.min(clock.getDelta(), 0.05));
+  renderer.render(scene, camera);
+}
+loop();
 
-    function resetGame() {
-      heli.y = canvas.height / 2;
-      heli.vy = 0;
-      obstacles = [];
-      particles = [];
-      score = 0;
-      speed = 4.2;
-      frame = 0;
-      scoreEl.textContent = "0";
-      running = true;
-      overlay.classList.add("hidden");
-      requestAnimationFrame(loop);
-    }
-
-    function spawnObstacle() {
-      const gap = Math.max(135, 195 - Math.floor(score / 15));
-      const minWall = 45;
-      const topHeight = minWall + Math.random() * (canvas.height - gap - minWall * 2);
-      obstacles.push({
-        x: canvas.width + 20,
-        w: 44,
-        topH: topHeight,
-        bottomY: topHeight + gap,
-        passed: false
-      });
-    }
-
-    function addSmoke() {
-      particles.push({
-        x: heli.x - 24,
-        y: heli.y,
-        r: 4 + Math.random() * 4,
-        alpha: 0.7
-      });
-    }
-
-    function endGame() {
-      running = false;
-      if (score &gt; bestScore) {
-        bestScore = score;
-        localStorage.setItem("heliBestScore", String(bestScore));
-        bestEl.textContent = bestScore;
-      }
-      overlayTitle.textContent = "गेम ओवर!";
-      overlayMsg.textContent = `आपका स्कोर: ${score} | बेस्ट स्कोर: ${bestScore}`;
-      startBtn.textContent = "फिर से खेलें";
-      overlay.classList.remove("hidden");
-    }
-
-    function update() {
-      frame++;
-      rotorAngle += 0.55;
-
-      if (pressing) {
-        heli.vy += heli.lift;
-      }
-      heli.vy += heli.gravity;
-      heli.vy = Math.max(-7.5, Math.min(8.5, heli.vy));
-      heli.y += heli.vy;
-
-      if (frame % 3 === 0) addSmoke();
-      if (frame % Math.max(55, 95 - Math.floor(score / 10)) === 0) {
-        spawnObstacle();
-      }
-
-      speed = 4.2 + Math.min(5, score * 0.03);
-
-      for (let i = particles.length - 1; i &gt;= 0; i--) {
-        particles[i].x -= speed * 0.7;
-        particles[i].r += 0.15;
-        particles[i].alpha -= 0.025;
-        if (particles[i].alpha &lt;= 0) particles.splice(i, 1);
-      }
-
-      for (let i = obstacles.length - 1; i &gt;= 0; i--) {
-        const obs = obstacles[i];
-        obs.x -= speed;
-
-        if (!obs.passed &amp;&amp; obs.x + obs.w &lt; heli.x - heli.w / 2) {
-          obs.passed = true;
-          score++;
-          scoreEl.textContent = String(score);
-        }
-
-        const hitBox = {
-          left: heli.x - 22,
-          right: heli.x + 22,
-          top: heli.y - 11,
-          bottom: heli.y + 11
-        };
-
-        const hitsX = hitBox.right &gt; obs.x &amp;&amp; hitBox.left &lt; obs.x + obs.w;
-        const hitsY = hitBox.top &lt; obs.topH || hitBox.bottom &gt; obs.bottomY;
-        if (hitsX &amp;&amp; hitsY) {
-          endGame();
-          return;
-        }
-
-        if (obs.x + obs.w &lt; -20) obstacles.splice(i, 1);
-      }
-
-      if (heli.y - 14 &lt; 0 || heli.y + 14 &gt; canvas.height) {
-        endGame();
-      }
-    }
-
-    function drawHelicopter() {
-      ctx.save();
-      ctx.translate(heli.x, heli.y);
-      ctx.rotate(heli.vy * 0.035);
-
-      // टेल बूम
-      ctx.fillStyle = "#94a3b8";
-      ctx.fillRect(-30, -3, 24, 6);
-      ctx.fillRect(-32, -10, 5, 14);
-
-      // मुख्य बॉडी
-      ctx.fillStyle = "#38bdf8";
-      ctx.beginPath();
-      ctx.ellipse(2, 0, 22, 12, 0, 0, Math.PI * 2);
-      ctx.fill();
-
-      // कॉकपिट काँच
-      ctx.fillStyle = "#e0f2fe";
-      ctx.beginPath();
-      ctx.ellipse(10, -2, 11, 7, 0, 0, Math.PI * 2);
-      ctx.fill();
-
-      // स्किड्स (लैडिंग गियर)
-      ctx.strokeStyle = "#cbd5e1";
-      ctx.lineWidth = 2.5;
-      ctx.beginPath();
-      ctx.moveTo(-12, 14);
-      ctx.lineTo(18, 14);
-      ctx.moveTo(-4, 10);
-      ctx.lineTo(-4, 14);
-      ctx.moveTo(10, 10);
-      ctx.lineTo(10, 14);
-      ctx.stroke();
-
-      // ऊपर का रोटर ब्लेड
-      const bladeW = 36 * Math.abs(Math.cos(rotorAngle)) + 6;
-      ctx.strokeStyle = "#f8fafc";
-      ctx.lineWidth = 3;
-      ctx.beginPath();
-      ctx.moveTo(2, -12);
-      ctx.lineTo(2, -17);
-      ctx.moveTo(2 - bladeW, -17);
-      ctx.lineTo(2 + bladeW, -17);
-      ctx.stroke();
-
-      ctx.restore();
-    }
-
-    function draw() {
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-
-      // धुआँ
-      for (const p of particles) {
-        ctx.fillStyle = `rgba(203, 213, 225, ${p.alpha})`;
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
-        ctx.fill();
-      }
-
-      // बाधाएँ (पिलर)
-      for (const obs of obstacles) {
-        const grad = ctx.createLinearGradient(obs.x, 0, obs.x + obs.w, 0);
-        grad.addColorStop(0, "#10b981");
-        grad.addColorStop(1, "#059669");
-        ctx.fillStyle = grad;
-
-        ctx.fillRect(obs.x, 0, obs.w, obs.topH);
-        ctx.fillRect(obs.x, obs.bottomY, obs.w, canvas.height - obs.bottomY);
-
-        ctx.strokeStyle = "#6ee7b7";
-        ctx.lineWidth = 2;
-        ctx.strokeRect(obs.x, 0, obs.w, obs.topH);
-        ctx.strokeRect(obs.x, obs.bottomY, obs.w, canvas.height - obs.bottomY);
-      }
-
-      drawHelicopter();
-    }
-
-    function loop() {
-      if (!running) return;
-      update();
-      draw();
-      if (running) requestAnimationFrame(loop);
-    }
-
-    window.addEventListener("keydown", (e) =&gt; {
-      if (e.code === "Space" || e.code === "ArrowUp") {
-        e.preventDefault();
-        pressing = true;
-      }
-    });
-    window.addEventListener("keyup", (e) =&gt; {
-      if (e.code === "Space" || e.code === "ArrowUp") {
-        pressing = false;
-      }
-    });
-
-    canvas.addEventListener("mousedown", () =&gt; { pressing = true; });
-    window.addEventListener("mouseup", () =&gt; { pressing = false; });
-    canvas.addEventListener("touchstart", (e) =&gt; { e.preventDefault(); pressing = true; }, { passive: false });
-    window.addEventListener("touchend", () =&gt; { pressing = false; });
-
-    startBtn.addEventListener("click", resetGame);
-    draw();
-  &lt;/script&gt;
-&lt;/body&gt;
-&lt;/html&gt;
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+</script>
+</body>
+</html>
